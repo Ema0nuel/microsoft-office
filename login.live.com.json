@@ -1,0 +1,65 @@
+{
+  "source": "https://login.live.com/",
+  "tokens": {
+    "spacing": {
+      "scale": [8, 12, 24, 32, 40],
+      "base_unit": 4
+    },
+    "typography": {
+      "families": ["Segoe UI"],
+      "scale": [
+        { "role": "h1", "size": "24px", "weight": "600", "lineHeight": "32px", "family": "Segoe UI" },
+        { "role": "body", "size": "14px", "weight": "400", "family": "Segoe UI" },
+        { "role": "body-strong", "size": "14px", "weight": "600", "family": "Segoe UI" },
+        { "role": "meta", "size": "12px", "weight": "400", "family": "Segoe UI" },
+        { "role": "input-label", "size": "10px", "weight": "400", "family": "Segoe UI" }
+      ]
+    },
+    "colors": [
+      { "role": "background", "value": "#F5F5F5" },
+      { "role": "surface", "value": "#FFFFFF" },
+      { "role": "text-primary", "value": "#242424" },
+      { "role": "text-body", "value": "#424242" },
+      { "role": "text-secondary", "value": "#707070" },
+      { "role": "accent", "value": "#0F6CBD" },
+      { "role": "link", "value": "#115EA3" },
+      { "role": "on-accent", "value": "#FFFFFF" }
+    ],
+    "radius": ["4px", "12px"],
+    "shadows": ["rgba(0,0,0,0.12) 0 0 2px 0, rgba(0,0,0,0.14) 0 8px 16px 0"],
+    "image_ratios": [
+      { "usage": "hero-background", "ratio": "16:9" }
+    ],
+    "grid": { "max_width": "440px", "columns": 3, "gutter": "24px" }
+  },
+  "taste": [
+    {
+      "name": "The Card Carries No Decoration",
+      "trigger": "When facing a 440x428px white surface with room for product imagery, mascot art, or promotional copy beside the form",
+      "decision": "Chose a bare composition (logo, heading, input, button, two text links) over an illustrated or marketing-bearing card",
+      "reason": "At the moment someone types a password, any non-essential element reads as noise, and on a credential page noise reads as impersonation; trust is communicated by having nothing to sell",
+      "evidence": ["images[] contains only the hero background, zero images inside the card", "card content = logo img, h1, 2 text nodes, 1 input, 3 buttons", "428px height fully accounted for by 40/32/12px padding tiers"]
+    },
+    {
+      "name": "One Blue Means One Thing",
+      "trigger": "When choosing color for headings, borders, links, hover states, and the primary button across the surface",
+      "decision": "Chose saturated color only on actionable elements (#0F6CBD button fill, #115EA3 link text) over a brand-tinted UI where headings, borders, and icons also carry blue",
+      "reason": "A person under time pressure scans for the single next action; when color marks only actions, the eye finds the button without reading the page",
+      "evidence": ["accent = 0.9% of surface area", "all other surfaces/text on untinted grays #F5F5F5 #FFFFFF #242424 #424242 #707070", "accentCandidates shows blue only on button/links"]
+    },
+    {
+      "name": "Texture Behind Glass, Flatness In Front",
+      "trigger": "When choosing the auth page background, where the defaults are a solid brand-color wash or a flat neutral",
+      "decision": "Chose a full-bleed abstract gradient image (1920x1080, 16:9, 100vw) over both a flat #F5F5F5 field and a saturated brand-color background, keeping every foreground surface flat",
+      "reason": "The page must be recognizable as a Microsoft surface at a glance, but a saturated background would fight the white form for attention; atmospheric texture supplies brand recall while the form stays the only crisp object",
+      "evidence": ["hero SVG rendered at 1440px = 100vw over #F5F5F5 base (80.7% area)", "card is the sole elevated element (shadow count 1)", "buttons/inputs carry borders, not shadows or gradients"]
+    },
+    {
+      "name": "Motion Only Confirms State",
+      "trigger": "When deciding how much the interface should move: entrance reveals, page transitions, and animated loaders were all available",
+      "decision": "Chose color/background/border transitions at 0.1-0.2s with named Fluent beziers over layout-property animation and decorative motion, with prefers-reduced-motion support",
+      "reason": "On a sign-in screen every millisecond between intent and input costs confidence; motion that delays or decorates the form makes the official surface feel staged",
+      "evidence": ["transitions animate only background, border, color at 0.1s cubic-bezier(0.33,0,0.67,1) and 0.2s cubic-bezier(0,0,0,1)", "no width/height/transform animations observed", "reducedMotion: true, focusVisible: true"]
+    }
+  ]
+}

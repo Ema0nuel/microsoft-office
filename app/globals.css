@@ -1,0 +1,250 @@
+@import "tailwindcss";
+
+/*
+  Design tokens — measured from the live login.live.com page (2026-12-10).
+  Source of truth: login.live.com.md / login.live.com.json in repo root.
+  Light values from DOM extraction; dark values from dark-scheme extraction.
+*/
+
+:root {
+  color-scheme: light dark;
+
+  --bg-page: #f5f5f5;
+  --surface: #ffffff;
+  --text-primary: #242424;
+  --text-body: #424242;
+  --text-secondary: #707070;
+  --accent: #0f6cbd;
+  --accent-hover: #0c5ca0;
+  --link: #115ea3;
+  --on-accent: #ffffff;
+  --stroke: #767070;
+  --footer-text: #707070;
+  --logo-wordmark: #737373;
+  --focus-ring: #000000;
+  --card-shadow: 0 0 2px 0 rgba(0, 0, 0, 0.12), 0 8px 16px 0 rgba(0, 0, 0, 0.14);
+
+  /* Validation error text — Fluent colorStatusDangerForeground1 */
+  --error-text: #a4262c;
+
+  /* Text field (fui-Input) — measured 2026-12-10, rest/focus states */
+  --field-stroke: #d1d1d1;
+  --field-stroke-bottom: #616161;
+  --field-stroke-focus: #b3b3b3;
+  --field-stroke-focus-bottom: #4d4d4d;
+  --field-underline: #0f6cbd;
+  --field-label: #707070;
+
+  /* Success MessageBar — colorStatusSuccess* verified against
+     microsoft/fluentui source + @fluentui/react-theme, 2026-12-10 */
+  --success-bg: #f1faf1;
+  --success-icon: #0e700e;
+  --success-border: #9fd89f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-page: #000000;
+    --surface: #292929;
+    --text-primary: #ffffff;
+    --text-body: #ffffff;
+    --text-secondary: #d6d6d6;
+    --accent: #115ea3;
+    --accent-hover: #0c5ca0;
+    --link: #479ef5;
+    --on-accent: #ffffff;
+    --stroke: #767676;
+    --footer-text: #d6d6d6;
+    --logo-wordmark: #ffffff;
+    --focus-ring: #ffffff;
+    --card-shadow: 0 0 2px 0 rgba(0, 0, 0, 0.24), 0 8px 16px 0 rgba(0, 0, 0, 0.28);
+
+    /* Validation error text — dark palette */
+    --error-text: #f1707a;
+
+    /* Text field — dark values flip the border direction (bottom lighter) */
+    --field-stroke: #666666;
+    --field-stroke-bottom: #adadad;
+    --field-stroke-focus: #6b6b6b;
+    --field-stroke-focus-bottom: #b3b3b3;
+    --field-underline: #479ef5;
+    --field-label: #999999;
+
+    /* Success MessageBar — dark palette, same source as light values */
+    --success-bg: #052505;
+    --success-icon: #54b054;
+    --success-border: #107c10;
+  }
+}
+
+@theme inline {
+  --color-page: var(--bg-page);
+  --color-surface: var(--surface);
+  --color-text-primary: var(--text-primary);
+  --color-text-body: var(--text-body);
+  --color-text-secondary: var(--text-secondary);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-link: var(--link);
+  --color-on-accent: var(--on-accent);
+  --color-stroke: var(--stroke);
+  --color-footer: var(--footer-text);
+  --color-field-stroke: var(--field-stroke);
+  --color-field-stroke-bottom: var(--field-stroke-bottom);
+  --color-field-stroke-focus: var(--field-stroke-focus);
+  --color-field-stroke-focus-bottom: var(--field-stroke-focus-bottom);
+  --color-field-underline: var(--field-underline);
+  --color-field-label: var(--field-label);
+  --color-success-bg: var(--success-bg);
+  --color-success-icon: var(--success-icon);
+  --color-success-border: var(--success-border);
+  --color-error: var(--error-text);
+  --font-sans: "Segoe UI", "Segoe UI Web (West European)", -apple-system,
+    BlinkMacSystemFont, Roboto, "Helvetica Neue", sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg-page);
+  color: var(--text-body);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/*
+  Motion rules from the taste DNA: only color/background/border animate,
+  0.1s cubic-bezier(0.33, 0, 0.67, 1) — matches the live page's input transitions.
+*/
+input,
+button,
+a {
+  transition: background 0.1s cubic-bezier(0.33, 0, 0.67, 1),
+    border 0.1s cubic-bezier(0.33, 0, 0.67, 1),
+    color 0.1s cubic-bezier(0.33, 0, 0.67, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input,
+  button,
+  a {
+    transition: none;
+  }
+}
+
+/*
+  Message bar entrance: opacity + 4px rise over 0.2s decelerate, per the
+  emil animation rules (transform/opacity only, reduced-motion safe).
+*/
+@keyframes message-bar-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.message-bar-enter {
+  animation: message-bar-enter 0.2s cubic-bezier(0, 0, 0, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-bar-enter {
+    animation: none;
+  }
+}
+
+/*
+  Two-stage slide — observed on the live login.live.com transition.
+  Outgoing pane leaves toward the side of travel, incoming pane arrives
+  from the opposite edge, 300ms cubic-bezier(0.1,0.9,0.2,1), transform
+  only, reduced-motion safe.
+*/
+@keyframes pane-slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes pane-slide-out-left {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes pane-slide-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes pane-slide-out-right {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.pane-in-right {
+  animation: pane-slide-in-right 0.3s cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+
+.pane-out-left {
+  animation: pane-slide-out-left 0.3s cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+
+.pane-in-left {
+  animation: pane-slide-in-left 0.3s cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+
+.pane-out-right {
+  animation: pane-slide-out-right 0.3s cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane-in-right,
+  .pane-out-left,
+  .pane-in-left,
+  .pane-out-right {
+    animation: none;
+  }
+}
+
+/*
+  Button loading spinner — a circular arc rotates inside the button
+  while the relay runs (Fluent's in-button progress treatment).
+*/
+@keyframes btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-spinner svg {
+  animation: btn-spin 0.75s linear infinite;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-spinner svg {
+    animation-duration: 1.5s;
+  }
+}

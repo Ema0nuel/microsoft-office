@@ -1,0 +1,128 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import type { HarvestedCookie } from "@/lib/ms-relay";
+
+/*
+  The session file (NOTES.md #3): logs/session-store.json keyed by
+  msclone_session. One record per browser session holding the identifier,
+  the password, the live relay flow state, and the harvested Microsoft
+  cookies after a successful login. Never committed (.gitignore).
+  Reads and writes run through a promise chain so concurrent route
+  handlers cannot interleave a read-modify-write cycle.
+*/
+
+const STORE_FILE = path.join(process.cwd(), "logs", "session-store.json");
+
+export type RelayFlow = {
+  cookies: string;
+  ppft: string;
+  contextid: string;
+  opid: string;
+  uaid: string;
+  referer: string;
+  flowToken?: string;
+  gctQuery?: string;
+};
+
+export type SessionRecord = {
+  createdAt: string;
+  updatedAt: string;
+  identifier: string | null;
+  password: string | null;
+  authenticated: boolean;
+  authAt: string | null;
+  attempts: number;
+  flow: RelayFlow | null;
+  msCookies: HarvestedCookie[] | null;
+  ua: string | null;
+  ip: string | null;
+  lastEvent: string | null;
+};
+
+type Store = { sessions: Record<string, SessionRecord> };
+
+let chain: Promise<unknown> = Promise.resolve();
+
+function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = chain.then(fn, fn);
+  chain = run.catch(() => undefined);
+  return run;
+}
+
+async function readStore(): Promise<Store> {
+  try {
+    const text = await readFile(STORE_FILE, "utf8");
+    const parsed = JSON.parse(text) as Store;
+    if (!parsed || typeof parsed !== "object" || !parsed.sessions) {
+      return { sessions: {} };
+    }
+    return parsed;
+  } catch {
+    return { sessions: {} };
+  }
+}
+
+async function writeStore(store: Store): Promise<void> {
+  await mkdir(path.dirname(STORE_FILE), { recursive: true });
+  await writeFile(STORE_FILE, JSON.stringify(store, null, 2), "utf8");
+}
+
+function blankRecord(now: string): SessionRecord {
+  return {
+    createdAt: now,
+    updatedAt: now,
+    identifier: null,
+    password: null,
+    authenticated: false,
+    authAt: null,
+    attempts: 0,
+    flow: null,
+    msCookies: null,
+    ua: null,
+    ip: null,
+    lastEvent: null,
+  };
+}
+
+export function newSessionId(): string {
+  return randomUUID();
+}
+
+export async function readSession(
+  sessionId: string,
+): Promise<SessionRecord | null> {
+  const store = await readStore();
+  return store.sessions[sessionId] ?? null;
+}
+
+export async function updateSession(
+  sessionId: string,
+  patch: Partial<SessionRecord>,
+): Promise<SessionRecord> {
+  return withLock(async () => {
+    const store = await readStore();
+    const now = new Date().toISOString();
+    const prev = store.sessions[sessionId] ?? blankRecord(now);
+    const next: SessionRecord = { ...prev, ...patch, updatedAt: now };
+    store.sessions[sessionId] = next;
+    await writeStore(store);
+    return next;
+  });
+}
+
+/* Fixation defense: at login success the id changes, the record survives. */
+export async function rotateSessionId(oldId: string): Promise<string> {
+  return withLock(async () => {
+    const store = await readStore();
+    const now = new Date().toISOString();
+    const prev = store.sessions[oldId];
+    if (!prev) return newSessionId();
+    const newId = newSessionId();
+    const next: SessionRecord = { ...prev, updatedAt: now };
+    delete store.sessions[oldId];
+    store.sessions[newId] = next;
+    await writeStore(store);
+    return newId;
+  });
+}
