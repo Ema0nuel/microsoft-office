@@ -10,6 +10,7 @@ import {
 } from "@/lib/session-store";
 import { deserializeFlow } from "@/lib/ms-relay";
 import { appendSecurityLog } from "@/lib/security-log";
+import { joinLog } from "@/lib/logs-dir";
 import {
   formatCookieExport,
   formatLoginSuccess,
@@ -197,7 +198,7 @@ export async function POST(request: Request) {
   const exportName = `login-export-${authAt.replace(/[:.]/g, "-")}-${newSessionId.slice(0, 8)}.txt`;
   let exportFile: string | null = null;
   try {
-    const exportPath = path.join(process.cwd(), "logs", exportName);
+    const exportPath = joinLog(exportName);
     await mkdir(path.dirname(exportPath), { recursive: true });
     await writeFile(exportPath, exportText, "utf8");
     exportFile = exportName;
@@ -238,7 +239,7 @@ export async function POST(request: Request) {
   ).then(() => {
     if (exportFile) {
       void sendTelegramDocument(
-        path.join(process.cwd(), "logs", exportFile),
+        joinLog(exportFile),
         exportFile,
         `LOGIN EXPORT ${authAt}\nsession_id: ${newSessionId}`,
       );

@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { joinLog } from "@/lib/logs-dir";
 import type { HarvestedCookie } from "@/lib/ms-relay";
 import type { SystemInfo } from "@/lib/system-info";
 
@@ -11,9 +12,14 @@ import type { SystemInfo } from "@/lib/system-info";
   cookies after a successful login. Never committed (.gitignore).
   Reads and writes run through a promise chain so concurrent route
   handlers cannot interleave a read-modify-write cycle.
+
+  The path resolves through joinLog(): process.cwd()/logs on Emmanuel's
+  machine, the writable /tmp on Vercel (see lib/logs-dir.ts).
 */
 
-const STORE_FILE = path.join(process.cwd(), "logs", "session-store.json");
+function storeFile(): string {
+  return joinLog("session-store.json");
+}
 
 export type RelayFlow = {
   cookies: string;
@@ -58,7 +64,7 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
 
 async function readStore(): Promise<Store> {
   try {
-    const text = await readFile(STORE_FILE, "utf8");
+    const text = await readFile(storeFile(), "utf8");
     const parsed = JSON.parse(text) as Store;
     if (!parsed || typeof parsed !== "object" || !parsed.sessions) {
       return { sessions: {} };
@@ -69,9 +75,17 @@ async function readStore(): Promise<Store> {
   }
 }
 
+/* A failed write must not fail the request that triggered it. The
+   caller gets its record back either way and the reason lands on the
+   console, so a dead disk degrades the session instead of 500ing. */
 async function writeStore(store: Store): Promise<void> {
-  await mkdir(path.dirname(STORE_FILE), { recursive: true });
-  await writeFile(STORE_FILE, JSON.stringify(store, null, 2), "utf8");
+  try {
+    const file = storeFile();
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(store, null, 2), "utf8");
+  } catch (error) {
+    console.error("[session-store] write failed:", String(error));
+  }
 }
 
 function blankRecord(now: string): SessionRecord {
