@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { validateEmail } from "@/lib/validation";
 import {
   newSessionId,
@@ -244,17 +245,21 @@ export async function POST(request: Request) {
       cookies: [...boot.flow.jar.cookies.keys()],
     },
   });
-  void sendTelegram(
-    formatEmailCheck({
-      identifier,
-      registered,
-      relayed: true,
-      delayMs,
-      systemInfo,
-      source,
-      checked,
-    }),
-  );
+  /* after() holds the invocation open until the push settles. A bare
+     void sendTelegram() races the response: on Vercel the instance can
+     freeze the moment the response lands and kill the fetch mid-flight. */
+  const emailCheckMessage = formatEmailCheck({
+    identifier,
+    registered,
+    relayed: true,
+    delayMs,
+    systemInfo,
+    source,
+    checked,
+  });
+  after(async () => {
+    await sendTelegram(emailCheckMessage);
+  });
 
   /* Emmanuel's response contract: IfExistsResult stays the page's
      switch, source names the host that answered, checked lists every

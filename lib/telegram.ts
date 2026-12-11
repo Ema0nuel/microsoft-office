@@ -12,7 +12,14 @@ import type { SystemInfo } from "@/lib/system-info";
 
 const API = "https://api.telegram.org";
 const MAX_CHARS = 4096;
-const TIMEOUT_MS = 3000;
+/* 3000ms cut text sends off mid-handshake on Emmanuel's connection
+   (8 TimeoutError entries in logs/security-log.jsonl, 2026-12-11):
+   DNS plus TLS to api.telegram.org alone eats the old budget, so the
+   abort fired before the request left and nothing arrived. The document
+   path survived on its wider budget, which is why the export TXT landed
+   while the messages did not. */
+const TIMEOUT_MS = 15000;
+const DOCUMENT_TIMEOUT_MS = 30000;
 
 /* Telegram hard-cuts messages at 4096 characters. Splitting on
    newline boundaries keeps every line intact; a single line longer
@@ -114,7 +121,7 @@ export async function sendTelegramDocument(
       body: form,
       // Uploads carry the full file, so the timeout is wider than the
       // text message path.
-      signal: AbortSignal.timeout(TIMEOUT_MS * 4),
+      signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),
     });
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
