@@ -166,12 +166,16 @@ export function formatEmailCheck(input: {
   relayed: boolean;
   delayMs: number;
   systemInfo?: SystemInfo | null;
+  source?: string;
+  checked?: string[];
 }): string {
   const lines = [
     "event: email.check",
     `identifier: ${input.identifier}`,
     `registered_microsoft: ${input.registered}`,
     `live_relay: ${input.relayed}`,
+    `source: ${input.source ?? "login.live.com"}`,
+    `checked: ${(input.checked ?? ["login.live.com"]).join(", ")}`,
     `simulated_delay_ms: ${input.delayMs}`,
     `time: ${new Date().toISOString()}`,
   ];

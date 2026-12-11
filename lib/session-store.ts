@@ -41,6 +41,9 @@ export type SessionRecord = {
   ua: string | null;
   ip: string | null;
   lastEvent: string | null;
+  /* NOTES.md #10: which Microsoft stack confirmed the identifier,
+     login.live.com or login.microsoftonline.com. */
+  identifierSource?: string | null;
 };
 
 type Store = { sessions: Record<string, SessionRecord> };
