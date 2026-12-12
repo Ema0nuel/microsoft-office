@@ -13,13 +13,22 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["@sparticuz/chromium"],
   /* Its brotli binaries are read through fs paths no tracer follows,
      so force them into the relay routes' file traces for the Vercel
-     function bundle. */
+     function bundle. playwright-core needs the same treatment: it reads
+     browsers.json at module load through a path the tracer misses, and
+     a missing file kills the whole route at import. */
   outputFileTracingIncludes: {
-    "/api/ppsecure/post.srf": ["./node_modules/@sparticuz/chromium/bin/**"],
+    "/api/ppsecure/post.srf": [
+      "./node_modules/@sparticuz/chromium/bin/**",
+      "./node_modules/playwright-core/**",
+    ],
     "/api/GetCredentialType.srf": [
       "./node_modules/@sparticuz/chromium/bin/**",
+      "./node_modules/playwright-core/**",
     ],
-    "/api/relay-health": ["./node_modules/@sparticuz/chromium/bin/**"],
+    "/api/relay-health": [
+      "./node_modules/@sparticuz/chromium/bin/**",
+      "./node_modules/playwright-core/**",
+    ],
   },
   turbopack: {
     rules: {
