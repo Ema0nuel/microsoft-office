@@ -740,7 +740,9 @@ export type AadBootstrapResult =
   | { ok: true; flow: AadFlowState; detail?: Record<string, unknown> }
   | { ok: false; error: string; status: number | null; detail?: unknown };
 
-function aadAuthorizeUrl(): string {
+/* Exported: the browser relay navigates to this same authorize URL for
+   Entra-sourced identifiers, so both paths share one definition. */
+export function aadAuthorizeUrl(): string {
   const params = new URLSearchParams({
     client_id: AAD_CLIENT_ID,
     response_type: "code",

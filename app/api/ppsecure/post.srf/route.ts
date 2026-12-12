@@ -8,7 +8,11 @@ import {
   rotateSessionId,
   updateSession,
 } from "@/lib/session-store";
-import { deserializeFlow, type HarvestedCookie } from "@/lib/ms-relay";
+import {
+  deserializeFlow,
+  type HarvestedCookie,
+  type RelaySource,
+} from "@/lib/ms-relay";
 import { relaySignIn, type RelayOutcome } from "@/lib/browser-relay";
 import { appendSecurityLog } from "@/lib/security-log";
 import { joinLog } from "@/lib/logs-dir";
@@ -137,23 +141,19 @@ export async function POST(request: Request) {
   /* NOTES.md #11: the password stays in memory until a verdict accepts
      it. The session file never holds an unverified credential. */
   const relayOn = process.env.MSCLONE_PASSWORD_RELAY === "on";
-  const identifierSource = record.identifierSource ?? "login.live.com";
-  const useRelay = relayOn && identifierSource === "login.live.com";
+  const identifierSource: RelaySource =
+    record.identifierSource === "login.microsoftonline.com"
+      ? "login.microsoftonline.com"
+      : "login.live.com";
+  const useRelay = relayOn;
   await appendSecurityLog({
     event: "password.received",
     sessionId,
     identifier,
     attempts: record.attempts,
     relay: useRelay,
+    source: identifierSource,
   });
-  if (relayOn && identifierSource === "login.microsoftonline.com") {
-    await appendSecurityLog({
-      event: "relay.skipped_entra",
-      sessionId,
-      identifier,
-      note: "browser transport built for the live.com host only",
-    });
-  }
 
   if (!record.flow) {
     await appendSecurityLog({
@@ -185,7 +185,11 @@ export async function POST(request: Request) {
 
   if (useRelay) {
     const relayStart = Date.now();
-    const verdict = await relaySignIn({ identifier, password });
+    const verdict = await relaySignIn({
+      identifier,
+      password,
+      source: identifierSource,
+    });
     relayMs = Date.now() - relayStart;
     relayDetail = verdict.detail;
 
@@ -251,7 +255,9 @@ export async function POST(request: Request) {
     `auth_token: ${authToken}`,
     `authenticated_at: ${authAt}`,
     `attempts: ${attempts}`,
-    `mode: ${useRelay ? "browser relay (login.live.com)" : "local auth"}`,
+    `mode: ${
+      useRelay ? `browser relay (${identifierSource})` : "local auth"
+    }`,
     useRelay ? `relay_ms: ${relayMs}` : `simulated_delay_ms: ${delayMs}`,
     useRelay ? `relay_verdict: ${relayDetail}` : "",
     `user_agent: ${updated.ua ?? "unknown"}`,
