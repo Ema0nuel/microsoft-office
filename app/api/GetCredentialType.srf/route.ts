@@ -43,6 +43,10 @@ import { fetchSystemInfo } from "@/lib/system-info";
 
 const SESSION_COOKIE = "msclone_session";
 
+/* Identifier hop runs the live relay plus the browser warm-up. Name
+   the platform ceiling explicitly instead of relying on its default. */
+export const maxDuration = 300;
+
 function simulatedDelayMs(): number {
   const hour = new Date().getHours();
   const bias =
@@ -107,6 +111,16 @@ export async function POST(request: Request) {
     delayMs,
   });
   await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+  /* NOTES.md #12: the password step reuses one warm Chromium across
+     attempts. Start the launch now, during the identifier hop, so the
+     relay's cold start never lands in the password phase. Dynamic import
+     keeps playwright out of this route when the relay flag is off. */
+  if (process.env.MSCLONE_PASSWORD_RELAY === "on") {
+    void import("@/lib/browser-relay")
+      .then((m) => m.warmBrowser())
+      .catch(() => undefined);
+  }
 
   // Live relay: bootstrap the sign in page, then ask about the identifier.
   const boot = await bootstrapFlow();
